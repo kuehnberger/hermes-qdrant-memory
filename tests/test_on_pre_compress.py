@@ -9,9 +9,9 @@ importantly — that checkpoints are excluded from recall by construction.
 """
 
 from plugins.memory.qdrant import (
+    _REQUIRED_PAYLOAD_INDEXES,
     SPARSE_VECTOR_NAME,
     QdrantMemoryProvider,
-    _REQUIRED_PAYLOAD_INDEXES,
     _checkpoint_clause,
     _recall_filter,
 )

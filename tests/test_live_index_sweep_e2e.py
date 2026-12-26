@@ -25,17 +25,24 @@ SCRATCH = "idx_probe_scratch"
     reason="opt-in: needs QDRANT_URL (never defaults to the live store)",
 )
 def test_sweep_indexes_an_existing_collection():
-    from qdrant_client import QdrantClient
-    from qdrant_client.models import Distance, VectorParams
-
     from plugins.memory.qdrant import (
         _REQUIRED_PAYLOAD_INDEXES,
         QdrantMemoryProvider,
     )
+    from qdrant_client import QdrantClient
+    from qdrant_client.models import Distance, VectorParams
 
     assert SCRATCH != PROD, "refusing to run against the production collection"
     c = QdrantClient(url=os.environ["QDRANT_URL"])
-    prod_before = c.get_collection(PROD).points_count
+    # This is a LIVE-STORE check: it asserts the sweep does not disturb a real
+    # populated collection. CI's scratch Qdrant has no hermes_memories, so the
+    # invariant under test does not exist there — skip rather than fail. (A
+    # URL-only guard is not enough: CI sets QDRANT_URL too, and the test then
+    # 404'd on the missing collection.)
+    try:
+        prod_before = c.get_collection(PROD).points_count
+    except Exception:
+        pytest.skip(f"{PROD} absent on {os.environ['QDRANT_URL']} — not a live store")
 
     def schema():
         info = c.get_collection(SCRATCH)
