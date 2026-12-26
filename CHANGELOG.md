@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-26
+
+First release whose catalogue claims match what the pinned tree ships.
+
+Everything in this release was already on `main` but had never been published
+as a version: the six opt-in hardening knobs, metadata filter operators, hybrid
+dense+sparse RRF search, display levels, the `decay_scan`/`semantic_dedup`
+scripts, the compression-checkpoint hook, and the dependency-declaration fix
+that stopped ~15,300 spurious "Python dependencies that are not installed"
+warnings in ten days. `0.2.0` was the last tagged version; the catalogue entry
+has been pinned to a later commit since, so this release makes the declared
+version, the tag and the pin one fact instead of three.
+
+`1.0.0` rather than `0.3.0` because the provider surface is now stable: the
+MemoryProvider contract, the seven tool names and the `qdrant.json` config keys
+are what a user integrates against, and none of them change here.
+
 ### Fixed
 
 - **An existing collection never gained a payload index added by a later

@@ -26,7 +26,7 @@ definition of each cell. Figures below re-measured 2026-10-22.
 | `__init__.py` | 1,693 | 3,028 |
 | Tools | 7 | 7 |
 | Hooks | 5 | 0 (the three no-op stubs were deleted 2026-09-29, cc5ee7d) |
-| Tests | 895 | 627 test functions / 9927 lines of test code |
+| Tests | 895 | 628 test functions / 10004 lines of test code |
 | CLI commands | 34 | 0 |
 | Screenshots | 5 | 0 (`docs/screenshots/README.md` is a capture plan, not shots) |
 | Eval harness | `evals/` with datasets + baselines | `scripts/retrieval_eval.py` (36 targets + 36 same-topic distractors; recall@k with 95% CI, MRR, nDCG@5, per-case decision margin) — **added 2026-10-02**, closing the gap this table recorded. `scripts/longmemeval_eval.py` adds an opt-in answer-accuracy arm (LLM judge, recall@k companion) — added 2026-10-27 |
