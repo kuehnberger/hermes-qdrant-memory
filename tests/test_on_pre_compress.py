@@ -11,6 +11,7 @@ importantly — that checkpoints are excluded from recall by construction.
 from plugins.memory.qdrant import (
     SPARSE_VECTOR_NAME,
     QdrantMemoryProvider,
+    _REQUIRED_PAYLOAD_INDEXES,
     _checkpoint_clause,
     _recall_filter,
 )
@@ -114,3 +115,125 @@ def test_recall_filter_excludes_checkpoint_without_scope():
 
 def test_checkpoint_clause_shape():
     assert _checkpoint_clause() == {"key": "kind", "match": {"value": "checkpoint"}}
+
+
+# -- payload indexes: the sweep must run on an EXISTING collection ------------
+#
+# Regression: the payload indexes were created only inside the
+# "collection does not exist" branch of initialize(), so a store built by an
+# earlier release never gained a later index. The live 495k-point
+# `hermes_memories` carried only `source` + `session_id` while every recall also
+# filters on `archived` and `kind` — an unindexed clause is a full payload scan
+# per recall and fails silently. These two tests pin both halves: the sweep runs
+# on a pre-existing collection, and the index list cannot drift from the filter
+# builders.
+
+
+class _InitClient:
+    """Fake QdrantClient: the collection ALREADY EXISTS; records index calls.
+
+    Drives the real ``initialize()`` path, not ``_ensure_payload_indexes()``
+    directly — a test that calls the method can never notice that
+    initialize() stopped calling it, which is exactly the bug being pinned
+    (the sweep used to live inside the "collection does not exist" branch).
+    """
+
+    def __init__(self, existing: set[str]) -> None:
+        self.existing = existing
+        self.index_calls: list[tuple[str, str]] = []
+        self.collections_created: list[str] = []
+
+    def get_collections(self):
+        names = sorted(self.existing)
+
+        class _N:
+            def __init__(self, name: str) -> None:
+                self.name = name
+
+        class _C:
+            def __init__(self) -> None:
+                self.collections = [_N(n) for n in names]
+
+        return _C()
+
+    def create_collection(self, collection_name=None, **kw):
+        self.collections_created.append(collection_name)
+        self.existing.add(collection_name)
+
+    def create_payload_index(self, collection_name=None, field_name=None,
+                            field_schema=None, **kw):
+        self.index_calls.append((field_name, str(field_schema)))
+
+    def get_collection(self, name):
+        raise RuntimeError("dense-only path is not under test")
+
+    def close(self):
+        pass
+
+
+def _initialize_with(qdrant_provider, client, monkeypatch):
+    """Run initialize() against *client*, bypassing the real client ctor.
+
+    initialize() does ``from qdrant_client import QdrantClient`` INSIDE the
+    function, so the injection point is the attribute on the qdrant_client
+    module. monkeypatch restores it automatically — a hand-rolled save/restore
+    here leaked a stub into every later test and silently slowed the suite.
+    """
+    import qdrant_client
+
+    monkeypatch.setattr(qdrant_client, "QdrantClient", lambda *a, **kw: client)
+    qdrant_provider._url = "http://127.0.0.1:6333"
+    qdrant_provider._api_key = ""
+    qdrant_provider._hybrid_requested = False
+    qdrant_provider.initialize(session_id="s1")
+    return client
+
+
+def test_payload_indexes_created_on_existing_collection(qdrant_provider, monkeypatch):
+    """initialize() on an ALREADY-EXISTING collection still creates the indexes.
+
+    This is the regression: the sweep was inside the create-only branch, so a
+    pre-existing store never gained ``archived`` or ``kind`` — an unindexed
+    clause is a full payload scan on every recall and nothing errors.
+    """
+    client = _InitClient({"hermes_memories"})
+    _initialize_with(qdrant_provider, client, monkeypatch)
+    assert client.collections_created == [], (
+        "collection already existed but was re-created"
+    )
+    got = {f for f, _ in client.index_calls}
+    want = {f for f, _ in _REQUIRED_PAYLOAD_INDEXES}
+    assert got == want, f"missing index sweep on existing collection: {want - got}"
+
+
+def test_payload_indexes_created_on_fresh_collection(qdrant_provider, monkeypatch):
+    """Positive control: a brand-new collection also gets every index."""
+    client = _InitClient(set())
+    _initialize_with(qdrant_provider, client, monkeypatch)
+    assert client.collections_created == ["hermes_memories"]
+    got = {f for f, _ in client.index_calls}
+    want = {f for f, _ in _REQUIRED_PAYLOAD_INDEXES}
+    assert got == want, f"missing index sweep on fresh collection: {want - got}"
+
+
+def test_payload_index_list_covers_every_recall_filter_field():
+    """Drift guard: every field the filter builders emit must be indexed.
+
+    The index list is the single source of truth for what the sweep creates, so
+    a new filter clause added without its index is caught here rather than
+    discovered as an unexplained latency regression months later.
+    """
+    f = _recall_filter({"session_id": "s1"})
+    fields = set()
+    for clause in f["must"] + f["must_not"]:
+        fields.add(clause["key"])
+    # The checkpoint and archived clauses are both must_not entries above.
+    assert {"session_id", "archived", "kind"} <= fields
+
+    indexed = {field for field, _ in _REQUIRED_PAYLOAD_INDEXES}
+    missing = fields - indexed
+    assert not missing, (
+        f"recall filters on {sorted(missing)} but _REQUIRED_PAYLOAD_INDEXES "
+        f"does not create an index for it — an unindexed clause is a full "
+        f"payload scan per recall"
+    )

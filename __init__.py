@@ -316,7 +316,7 @@ def _models():
 # ---------------------------------------------------------------------------
 
 PLUGIN_NAME = "qdrant"
-PLUGIN_VERSION = "0.2.0"
+PLUGIN_VERSION = "1.0.0"
 
 
 # ---------------------------------------------------------------------------
@@ -535,6 +535,26 @@ SPARSE_MODEL_NAME = "Qdrant/bm25"
 #: a typo must never turn ON a feature the operator did not ask for.
 _HYBRID_TRUTHY = {"on", "true", "yes", "1"}
 _HYBRID_FALSY = {"off", "false", "no", "0", ""}
+
+#: Every payload field a recall or store path filters on, with its schema.
+#:
+#: ONE list on purpose: a new filter clause that is not added here costs a full
+#: payload scan per recall and fails silently (nothing errors, the query is just
+#: slower), which is exactly how the live 495k-point store ended up with no
+#: ``archived`` and no ``kind`` index. ``_ensure_payload_indexes()`` sweeps this
+#: on every ``initialize()``; the suite asserts the sweep covers every field the
+#: filter builders actually emit, so the two cannot drift.
+_REQUIRED_PAYLOAD_INDEXES: tuple[tuple[str, str], ...] = (
+    # Scoping: every recall is filtered to the session.
+    ("session_id", "keyword"),
+    # Provenance: the ledger/report and the ingest scripts group by it.
+    ("source", "keyword"),
+    # Set by decay_scan.py and semantic_dedup.py; excluded by every recall.
+    ("archived", "bool"),
+    # `kind: checkpoint` marks a pre-compression snapshot, excluded by every
+    # recall (see _checkpoint_clause).
+    ("kind", "keyword"),
+)
 
 
 def sparse_vector_params():
@@ -860,6 +880,32 @@ class QdrantMemoryProvider(MemoryProvider):
             return self._backend_error
         return ""
 
+    # Payload indexes every recall/store path filters on. One list, so a new
+    # filter clause cannot be added without its index. Kept module-level
+    # (`_REQUIRED_PAYLOAD_INDEXES`) so the test suite asserts against the same
+    # source of truth the provider sweeps.
+    def _ensure_payload_indexes(self) -> None:
+        """Create any missing payload index on the collection, idempotently.
+
+        Runs on every ``initialize()``, not only at collection creation: a store
+        built by an earlier release never gains a later index, and an unindexed
+        filter clause costs a full payload scan per recall while failing
+        silently. Qdrant's ``create_payload_index`` is a no-op for an index that
+        already exists, so re-running is free.
+        """
+        for field_name, field_schema in _REQUIRED_PAYLOAD_INDEXES:
+            try:
+                self._client.create_payload_index(
+                    collection_name=self._collection,
+                    field_name=field_name,
+                    field_schema=field_schema,
+                )
+            except Exception as e:
+                # Never fail initialize() on an index: a provider that refuses
+                # to start is worse than a slow recall, and the failure is
+                # already visible through check_backend().
+                logger.debug("Payload index %s: %s", field_name, e)
+
     def initialize(self, session_id: str, **kwargs: Any) -> None:
         """Connect to Qdrant and ensure the collection exists."""
         # Before anything else: drop state a pre-0.1.5 process wrote beside the
@@ -948,28 +994,21 @@ class QdrantMemoryProvider(MemoryProvider):
                 collection_name=self._collection,
                 **create_kwargs,
             )
-            # Payload indexes for session scoping
-            try:
-                self._client.create_payload_index(
-                    collection_name=self._collection,
-                    field_name="session_id",
-                    field_schema="keyword",
-                )
-                self._client.create_payload_index(
-                    collection_name=self._collection,
-                    field_name="source",
-                    field_schema="keyword",
-                )
-                # `archived` is on every recall filter (the decay scan and the
-                # dedup merge set it), so index it or every recall pays for an
-                # unindexed payload test.
-                self._client.create_payload_index(
-                    collection_name=self._collection,
-                    field_name="archived",
-                    field_schema="bool",
-                )
-            except Exception as e:
-                logger.debug("Payload index creation: %s", e)
+
+        # Payload indexes — ALWAYS ensured, not only at creation.
+        #
+        # These used to run inside the `if collection not in collections` branch
+        # above, so a store created by an older release never gained a later
+        # index: the live 495k-point `hermes_memories` carries only `source` and
+        # `session_id`, while every recall also filters on `archived` and (since
+        # the compression checkpoint landed) on `kind`. An unindexed clause is a
+        # full payload scan per recall, and it fails silently — nothing errors,
+        # it is just slower. create_payload_index is idempotent server-side, so
+        # the self-healing sweep belongs on EVERY initialize() (a one-off
+        # migration script would be undone the moment a long-lived process
+        # re-created a collection, and would never run for a store that predates
+        # it — same reasoning as the venv-resync sweep).
+        self._ensure_payload_indexes()
 
         # Hybrid activation: config asks for it AND the collection declares
         # the sparse vector. When the collection is dense-only and the

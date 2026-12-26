@@ -54,6 +54,7 @@ CPU-only ONNX embedding at 384 dimensions.
 | **No monthly cost** | One model download, then everything is local. |
 | **No summarization** | Memories are verbatim turns. You own the conversation. |
 | **Auditable** | `qdrant_forget` is point-targeted and dry-run by default; there is no delete-all. |
+| **Survives compaction** | A pre-compression checkpoint is written before the transcript is trimmed, so a compressed session stays recoverable. |
 
 ## First memory
 

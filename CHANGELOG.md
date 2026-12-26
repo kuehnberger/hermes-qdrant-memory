@@ -8,6 +8,22 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- **An existing collection never gained a payload index added by a later
+  release.** The indexes (`session_id`, `source`, `archived`) were created
+  inside `initialize()`'s "collection does not exist" branch, so a store built
+  by an earlier version kept the index set it was born with. Measured on the
+  live 495k-point `hermes_memories`: only `source` and `session_id` were
+  indexed, while every recall also filters on `archived` and — since the
+  compression checkpoint landed — on `kind`. An unindexed clause is a full
+  payload scan per recall and **nothing errors**, which is why it went
+  unnoticed. `_ensure_payload_indexes()` now sweeps the full list on every
+  `initialize()` (Qdrant's `create_payload_index` is a no-op for an existing
+  index, so re-running is free), the list is one module-level tuple so a new
+  filter clause cannot be added without its index, and two tests pin it — one
+  driving `initialize()` against a pre-existing collection, one asserting the
+  index list covers every field `_recall_filter()` emits. Both mutations
+  verified to fail the suite (drop `kind` from the list; move the sweep back
+  inside the create-only branch).
 - **Docs pointed readers at a superseded hybrid figure.** README's "Measured
   gain" link went to `docs/HYBRID.md`, whose older n=1,000 harness publishes
   +0.022–0.026 recall@10; `docs/ABLATION.md` measures +8.2 (0.686 -> 0.768,

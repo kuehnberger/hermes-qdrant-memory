@@ -22,11 +22,11 @@ definition of each cell. Figures below re-measured 2026-10-22.
 
 | | EntropicMem | Ours |
 |---|---|---|
-| Python lines | 13,604 (plugin) / ~32,500 (repo) | 7,751 (plugin, excl. tests and scripts) |
-| `__init__.py` | 1,693 | 2,989 |
+| Python lines | 13,604 (plugin) / ~32,500 (repo) | 7,790 (plugin, excl. tests and scripts) |
+| `__init__.py` | 1,693 | 3,028 |
 | Tools | 7 | 7 |
 | Hooks | 5 | 0 (the three no-op stubs were deleted 2026-09-29, cc5ee7d) |
-| Tests | 895 | 624 test functions / 9804 lines of test code |
+| Tests | 895 | 627 test functions / 9927 lines of test code |
 | CLI commands | 34 | 0 |
 | Screenshots | 5 | 0 (`docs/screenshots/README.md` is a capture plan, not shots) |
 | Eval harness | `evals/` with datasets + baselines | `scripts/retrieval_eval.py` (36 targets + 36 same-topic distractors; recall@k with 95% CI, MRR, nDCG@5, per-case decision margin) — **added 2026-10-02**, closing the gap this table recorded. `scripts/longmemeval_eval.py` adds an opt-in answer-accuracy arm (LLM judge, recall@k companion) — added 2026-10-27 |
@@ -51,12 +51,19 @@ checkpoint landed, else it **raises** rather than claiming success.
 
 Why it matters: compaction is the one irreversible event in a session. Theirs
 extracts standing constraints ("never push to main without CI") and durably
-checkpoints them as an episode, so they survive compaction. Ours drops the
-transcript. For a vector store the fix is a **session-digest point** — one
-upsert before the tail is gone, with an id derived from the session id for
-idempotence.
+checkpoints them as an episode, so they survive compaction.
 
-Adopt: the v2 fail-closed contract, and the digest point. Effort M.
+**PARTLY CLOSED (2026-11-02, `7c55e8e`).** Ours now writes a session-digest
+point before the tail is gone: one idempotent upsert keyed `ckpt::<session_id>`
+with `kind: checkpoint`, excluded from every recall by `_checkpoint_clause()`
+and covered by `tests/test_on_pre_compress.py`. Two differences remain, and
+they are the honest ones to state: (a) ours stores a *count and timestamp*
+(`turn_count`, `timestamp`) rather than extracted standing constraints, so it
+makes the session recoverable, not summarised; (b) the contract is **v1
+best-effort** — a store failure is logged and dropped, never raised — where
+theirs sets `pre_compress_checkpoint_api_version = 2` and raises instead of
+claiming success. Adopting v2 is the remaining work; it is a deliberate
+trade, because v1 can never block a compression. Effort S.
 
 ### 2. A retrieval-quality eval harness
 
